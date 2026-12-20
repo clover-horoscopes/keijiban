@@ -25,8 +25,8 @@
 ## Supabaseで動かす手順
 
 1. [supabase.com](https://supabase.com) で無料のプロジェクトを作る
-2. Supabaseの「SQL Editor」を開き、`supabase/schema.sql` の中身を全部貼り付ける
-3. いちばん下の `'ここに管理者パスワード'` を、自分で決めたパスワードに書き換えて「Run」を押す
+2. Supabaseの「SQL Editor」を開き、`supabase/schema.sql` の中身を全部貼り付けて「Run」を押す
+3. 続けて `supabase/set_admin_password.sql` を貼り付け、`'ここに自分で決めたパスワード'` を書き換えて「Run」を押す（決めるまではだれも管理者になれません）
 4. Supabaseの「Project Settings」→「API」で、**Project URL** と **anon public** キーをコピーする
 5. `index.html` の上のほうにある次の2行に、その2つを入れる
 

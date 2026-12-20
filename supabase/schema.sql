@@ -1,6 +1,6 @@
 -- けーじばん：Supabase用の表と仕組み
 -- Supabaseの「SQL Editor」にこのファイルの中身を全部貼り付けて「Run」を押すと準備できます。
--- 最後の行の 'ここに管理者パスワード' を自分で決めたパスワードに変えてから実行してください。
+-- 管理者パスワードは、このあと set_admin_password.sql で決めます。
 
 create extension if not exists pgcrypto;
 
@@ -40,6 +40,8 @@ drop policy if exists "read threads" on public.threads;
 drop policy if exists "read posts"   on public.posts;
 create policy "read threads" on public.threads for select using (true);
 create policy "read posts"   on public.posts   for select using (true);
+grant usage on schema public to anon, authenticated;
+grant select on public.threads, public.posts to anon, authenticated;
 revoke insert, update, delete on public.threads, public.posts from anon, authenticated;
 
 -- ===== 管理者パスワード（外からは見えない場所に保存） =====
@@ -168,6 +170,5 @@ do $$ begin
   end if;
 end $$;
 
--- ===== 管理者パスワードを決める（ここを書き換えてから実行） =====
-insert into private.admin (id, pass_hash) values (1, crypt('ここに管理者パスワード', gen_salt('bf')))
-on conflict (id) do update set pass_hash = excluded.pass_hash;
+-- 管理者パスワードは、このあと set_admin_password.sql で自分で決めてください。
+-- 決めるまでは、だれも管理者になれません（安全な状態です）。
