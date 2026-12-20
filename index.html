@@ -36,7 +36,7 @@ input[type=text],textarea{background:light-dark(#fff,#0f110f);color:var(--ink);b
 <header id="head" class="box">
 <h1>けーじばん</h1>
 <p class="rule"><b>ローカルルール</b>：仲間内の掲示板です。名前を空欄にすると「名無しさん」になります。E-mail欄に半角で sage と書くとスレが上がりません。>>番号 でその書き込みに返信できます。1000まで書き込まれたスレは過去ログに移ります。</p>
-<nav><a href="#top">■スレッド一覧■</a> <a href="#past">■過去ログ■</a> <a href="#top" data-act="gonew">■新規スレッド作成■</a></nav>
+<nav><a href="#top">■スレッド一覧■</a> <a href="#past">■過去ログ■</a> <a href="#top" data-act="gonew">■新規スレッド作成■</a> <button class="lk" id="admbtn" data-act="admin" hidden>■管理■</button></nav>
 </header>
 <p id="note" class="box red"></p>
 <main id="main"><p class="box">読み込み中…</p></main>
@@ -94,45 +94,100 @@ dl.th{margin:0}
 <div id="toast"></div>
 
 <script>
+/* ===== Supabaseを使うときは、ここに自分のプロジェクトの2つの値を入れる =====
+   （Supabaseの Project Settings → API にある「Project URL」と「anon public」キー。
+     anonキーは公開してよい鍵です。もう1つの service_role キーは絶対に入れないこと） */
+const SUPABASE_URL = '';
+const SUPABASE_ANON_KEY = '';
+</script>
+<script>
 {
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LS={get(k,d){try{const v=localStorage.getItem('kb:'+k);return v==null?d:JSON.parse(v)}catch(e){return d}},set(k,v){try{localStorage.setItem('kb:'+k,JSON.stringify(v))}catch(e){}}};
+const SS={get(k){try{return sessionStorage.getItem('kb:'+k)||''}catch(e){return''}},set(k,v){try{v?sessionStorage.setItem('kb:'+k,v):sessionStorage.removeItem('kb:'+k)}catch(e){}}};
 const pad=(n,l=2)=>String(n).padStart(l,'0');
 const WD='日月火水木金土';
 const fmt=ms=>{const d=new Date(ms);return `${d.getFullYear()}/${pad(d.getMonth()+1)}/${pad(d.getDate())}(${WD[d.getDay()]}) ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(Math.floor(d.getMilliseconds()/10))}`};
 const ago=ms=>{const s=(Date.now()-ms)/1000;if(s<60)return'たった今';if(s<3600)return Math.floor(s/60)+'分前';if(s<86400)return Math.floor(s/3600)+'時間前';return Math.floor(s/86400)+'日前'};
 const rid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const MAXLEN=1000,MAXIMG=4,LIMIT=1000,OLD=30*86400000;
+const sageOf=m=>String(m||'').includes('sage');
 
-/* ---------- 保存先（Claude上ならみんなで共有、ファイル単体ならこのパソコンだけ） ---------- */
-const cloud=db=>({
-  threads:(cb,er)=>db.collection('threads').onSnapshot(s=>cb(s.docs.map(d=>({id:d.id,...d.data()})),s.metadata.fromCache),er),
-  posts:(t,cb,er)=>db.collection('threads/'+t+'/posts').onSnapshot(s=>cb(s.docs.map(d=>({id:d.id,...d.data()})),s.metadata.fromCache),er),
-  setThread:(id,d)=>db.doc('threads/'+id).set(d),
-  updThread:(id,d)=>db.doc('threads/'+id).update(d),
-  addPost:(t,id,d)=>db.doc('threads/'+t+'/posts/'+id).set(d),
-  updPost:(t,id,d)=>db.doc('threads/'+t+'/posts/'+id).update(d),
-  async delThread(id){const s=await db.collection('threads/'+id+'/posts').get();for(const d of s.docs){await db.doc('threads/'+id+'/posts/'+d.id).delete()}await db.doc('threads/'+id).delete()}
-});
+/* ---------- 保存先 1：Claudeの中（みんなで共有） ---------- */
+const cloud=(db,assets)=>{
+  const o={
+    kind:'cloud',
+    threads:(cb,er)=>db.collection('threads').onSnapshot(s=>cb(s.docs.map(d=>({id:d.id,...d.data()})),s.metadata.fromCache),er),
+    posts:(t,cb,er)=>db.collection('threads/'+t+'/posts').onSnapshot(s=>cb(s.docs.map(d=>({id:d.id,...d.data()})),s.metadata.fromCache),er),
+    canUpload:!!assets,
+    async upload(b){return(await assets.upload(b)).id},
+    imgUrl:s=>'/_blob/'+encodeURIComponent(s),
+    async newThread(d){const tid='t'+rid(),now=Date.now();await db.doc('threads/'+tid).set({title:d.title,at:now,bump:now,last:now,n:1,closed:false,pinned:false,head:d.body.replace(/\s+/g,' ').slice(0,60)});await db.doc('threads/'+tid+'/posts/'+d.pid).set({at:now,name:d.name,mail:d.mail,body:d.body,imgs:d.imgs,hid:d.hid});return tid},
+    async newPost(tid,d,count){const now=Date.now();await db.doc('threads/'+tid+'/posts/'+d.pid).set({at:now,name:d.name,mail:d.mail,body:d.body,imgs:d.imgs,hid:d.hid});const n=count+1,u={last:now,n};if(!sageOf(d.mail))u.bump=now;if(n>=LIMIT)u.closed=true;await db.doc('threads/'+tid).update(u);return n},
+    async aborn(tid,p){await db.doc('threads/'+tid+'/posts/'+p.id).update({ab:true,body:'',imgs:[],name:'',mail:''});if(assets)for(const x of p.imgs||[])assets.delete(x).catch(()=>{})},
+    rename:(tid,title)=>db.doc('threads/'+tid).update({title}),
+    pin:(tid,v)=>db.doc('threads/'+tid).update({pinned:v}),
+    async delThread(tid,ps){for(const p of ps)await db.doc('threads/'+tid+'/posts/'+p.id).delete();await db.doc('threads/'+tid).delete();if(assets)for(const p of ps)for(const x of p.imgs||[])assets.delete(x).catch(()=>{})}
+  };
+  return o;
+};
+
+/* ---------- 保存先 2：Supabase（GitHub Pagesなどに置いてもみんなで共有） ---------- */
+const supa=sb=>{
+  const T=r=>({id:r.id,title:r.title,head:r.head,n:r.n,at:Date.parse(r.at),bump:Date.parse(r.bump),last:Date.parse(r.last),closed:r.closed,pinned:r.pinned});
+  const P=r=>({id:String(r.id),no:r.no,at:Date.parse(r.at),name:r.name,mail:r.mail,body:r.body,imgs:r.imgs||[],hid:r.hid,ab:r.ab});
+  const chk=({data,error})=>{if(error)throw{code:'sb',message:error.message};return data};
+  const loaders=new Set(),kickAll=()=>loaders.forEach(f=>f());
+  const live=(table,filter,load)=>{
+    loaders.add(load);
+    let t=null;const kick=()=>{clearTimeout(t);t=setTimeout(load,150)};
+    const ch=sb.channel(table+':'+(filter||'all')+':'+rid()).on('postgres_changes',{event:'*',schema:'public',table,...(filter?{filter}:{})},kick).subscribe();
+    const iv=setInterval(load,30000);load();
+    return()=>{loaders.delete(load);clearTimeout(t);clearInterval(iv);sb.removeChannel(ch)};
+  };
+  return{
+    kind:'supabase',
+    threads:(cb,er)=>live('threads',null,async()=>{try{cb(chk(await sb.from('threads').select('*').limit(1000)).map(T),false)}catch(e){er?.(e)}}),
+    posts:(tid,cb,er)=>live('posts','thread_id=eq.'+tid,async()=>{try{cb(chk(await sb.from('posts').select('*').eq('thread_id',tid).order('no').limit(1100)).map(P),false)}catch(e){er?.(e)}}),
+    canUpload:true,
+    async upload(b){const d=new Date(),path=d.getFullYear()+'/'+rid()+rid()+'.jpg';chk(await sb.storage.from('images').upload(path,b,{contentType:'image/jpeg',upsert:false}));return path},
+    imgUrl:s=>SUPABASE_URL.replace(/\/$/,'')+'/storage/v1/object/public/images/'+String(s).split('/').map(encodeURIComponent).join('/'),
+    async newThread(d){const r=chk(await sb.rpc('new_thread',{p_title:d.title,p_name:d.name,p_mail:d.mail,p_body:d.body,p_imgs:d.imgs,p_hid:d.hid}));kickAll();return r},
+    async newPost(tid,d){const r=chk(await sb.rpc('new_post',{p_thread:tid,p_name:d.name,p_mail:d.mail,p_body:d.body,p_imgs:d.imgs,p_hid:d.hid}));kickAll();return r},
+    async aborn(tid,p){chk(await sb.rpc('admin_aborn',{p_pw:SS.get('pw'),p_post:+p.id}));kickAll()},
+    async rename(tid,title){chk(await sb.rpc('admin_rename',{p_pw:SS.get('pw'),p_thread:tid,p_title:title}));kickAll()},
+    async pin(tid,v){chk(await sb.rpc('admin_pin',{p_pw:SS.get('pw'),p_thread:tid,p_pinned:v}));kickAll()},
+    async delThread(tid){chk(await sb.rpc('admin_delete_thread',{p_pw:SS.get('pw'),p_thread:tid}))},
+    async checkAdmin(pw){return!!chk(await sb.rpc('admin_check',{p_pw:pw}))}
+  };
+};
+
+/* ---------- 保存先 3：このパソコンだけ（お試し） ---------- */
 const local=()=>{
   const L=new Set(),load=()=>LS.get('local',{threads:{},posts:{}}),save=v=>{LS.set('local',v);L.forEach(f=>f())};
   addEventListener('storage',e=>{if(e.key==='kb:local')L.forEach(f=>f())});
   const sub=f=>{L.add(f);setTimeout(f);return()=>L.delete(f)};
+  const toData=b=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(b)});
   return{
+    kind:'local',
     threads:cb=>sub(()=>{const v=load();cb(Object.entries(v.threads).map(([id,t])=>({id,...t})),false)}),
     posts:(t,cb)=>sub(()=>{const v=load();cb(Object.entries(v.posts[t]||{}).map(([id,p])=>({id,...p})),false)}),
-    async setThread(id,d){const v=load();v.threads[id]=d;save(v)},
-    async updThread(id,d){const v=load();if(v.threads[id])Object.assign(v.threads[id],d);save(v)},
-    async addPost(t,id,d){const v=load();(v.posts[t]??={})[id]=d;save(v)},
-    async updPost(t,id,d){const v=load();const p=v.posts[t]?.[id];if(p)Object.assign(p,d);save(v)},
-    async delThread(id){const v=load();delete v.threads[id];delete v.posts[id];save(v)}
-  }
+    canUpload:true,
+    upload:toData,
+    imgUrl:s=>/^data:image\/(jpeg|png|webp|gif);base64,/.test(s)?s:'',
+    async newThread(d){const v=load(),tid='t'+rid(),now=Date.now();v.threads[tid]={title:d.title,at:now,bump:now,last:now,n:1,closed:false,pinned:false,head:d.body.replace(/\s+/g,' ').slice(0,60)};v.posts[tid]={[d.pid]:{at:now,name:d.name,mail:d.mail,body:d.body,imgs:d.imgs,hid:d.hid}};save(v);return tid},
+    async newPost(tid,d){const v=load(),t=v.threads[tid],now=Date.now();if(!t||t.closed)throw{code:'closed'};(v.posts[tid]??={})[d.pid]={at:now,name:d.name,mail:d.mail,body:d.body,imgs:d.imgs,hid:d.hid};const n=Object.keys(v.posts[tid]).length;Object.assign(t,{last:now,n},sageOf(d.mail)?{}:{bump:now},n>=LIMIT?{closed:true}:{});save(v);return n},
+    async aborn(tid,p){const v=load(),x=v.posts[tid]?.[p.id];if(x)Object.assign(x,{ab:true,body:'',imgs:[],name:'',mail:''});save(v)},
+    async rename(tid,title){const v=load();if(v.threads[tid])v.threads[tid].title=title;save(v)},
+    async pin(tid,val){const v=load();if(v.threads[tid])v.threads[tid].pinned=val;save(v)},
+    async delThread(tid){const v=load();delete v.threads[tid];delete v.posts[tid];save(v)}
+  };
 };
 
-let store=null,assets=null,mode='cloud',me={uid:'',owner:false,write:true};
+let store=null,me={uid:'',owner:false,write:true};
 let threads=[],tmap=new Map(),tLoaded=false;
-let cur=null,posts=[],pLoaded=false,unsubP=null,enterSeen=0,lastCount=0,range='all';
+let cur=null,posts=[],pLoaded=false,unsubP=null,enterSeen=0,range='all';
 let view='top',formKey='';
 let drafts=LS.get('drafts',{}),files={};
 const opens=LS.get('opens',{}),seen=LS.get('seen',{}),mine=new Set(LS.get('mine',[]));
@@ -157,17 +212,7 @@ async function shrink(file,max){
   const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(bmp,0,0,c.width,c.height);
   return new Promise(ok=>c.toBlob(ok,'image/jpeg',.85));
 }
-const toData=b=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(b)});
-async function uploadAll(list){
-  const out=[];
-  for(const f of list){
-    const b=await shrink(f,mode==='local'?800:1600);
-    if(mode==='local'){out.push(await toData(b))}
-    else{const r=await assets.upload(b);out.push(r.id)}
-  }
-  return out;
-}
-const imgSrc=s=>/^data:image\/(jpeg|png|webp|gif);base64,/.test(s)?s:'/_blob/'+encodeURIComponent(s);
+async function uploadAll(list){const out=[];for(const f of list)out.push(await store.upload(await shrink(f,store.kind==='local'?800:1600)));return out}
 
 /* ---------- 本文の整形 ---------- */
 const isAA=b=>/　 | 　/.test(b)||(b.match(/[／＼＿|｜（）´｀∀]/g)||[]).length>12;
@@ -224,13 +269,14 @@ function postHTML(p,i){
   const ml=p.mail?` class="name ml" title="${esc(p.mail)}"`:' class="name"';
   const rc=ctx.rc[no]||0;
   const adm=me.owner&&cur?` <button class="lk adm" data-act="aborn" data-p="${esc(p.id)}">[あぼーん]</button>`:'';
-  const im=(p.imgs||[]).length?`<div class="imgs">${p.imgs.map(s=>`<img src="${esc(imgSrc(s))}" alt="添付画像" loading="lazy" data-act="img">`).join('')}</div>`:'';
+  const im=(p.imgs||[]).length?`<div class="imgs">${p.imgs.map(s=>{const u=store.imgUrl(s);return u?`<img src="${esc(u)}" alt="添付画像" loading="lazy" data-act="img">`:''}).join('')}</div>`:'';
   return`<dt id="r${no}"><span class="no${rc>=3?' hot':''}" data-act="ref" data-n="${no}" title="${rc?rc+'件の返信':''}">${no}</span> ：<span${ml}>${nm}</span>${p.mail?' <span class="sm">['+esc(p.mail)+']</span>':''}：${fmt(p.at)} <span class="idl${ids.length>=5?' many':''}" data-act="id" data-h="${esc(p.hid)}">ID:${esc(p.hid)}</span>${ids.length>1?` <span class="sm">(${k}/${ids.length})</span>`:''}${mine.has(p.id)?'<span class="me">(自分)</span>':''}${adm}</dt><dd${isAA(p.body||'')?' class="aa"':''}>${bodyHTML(p.body)}${im}</dd>`;
 }
+const sortPosts=ps=>[...ps].sort((a,b)=>(a.no&&b.no)?a.no-b.no:((a.at-b.at)||(a.id<b.id?-1:1)));
 function renderThread(){
   const t=tmap.get(cur);
   if(!t){$('#main').innerHTML=`<p class="box">${tLoaded?'このスレッドは見つかりません（削除された可能性があります）。':'読み込み中…'} <a href="#top">一覧へ戻る</a></p>`;return}
-  const ps=[...posts].sort((a,b)=>(a.at-b.at)||(a.id<b.id?-1:1));
+  const ps=sortPosts(posts);
   const idc={},rc={};
   ps.forEach((p,i)=>{if(!p.ab){(idc[p.hid]??=[]).push(i+1);for(const k of parseAnc(p.body))if(k!==i+1)rc[k]=(rc[k]||0)+1}});
   ctx={ps,idc,rc};
@@ -251,17 +297,16 @@ function renderThread(){
 /* ---------- 書き込みフォーム ---------- */
 function formHTML(kind){
   const nm=LS.get('name','');
-  const canImg=mode==='local'||!!assets;
   return`<form class="box f" data-form="${kind}">
 ${kind==='new'?'<b>■新規スレッド作成■</b><br><label>タイトル：<input type="text" class="wide" id="f-title" data-d="title" maxlength="80" required></label><br>':'<b>■このスレに書き込む■</b><br>'}
 <div class="row"><label>名前：<input type="text" id="f-name-${kind}" name="name" value="${esc(nm)}" maxlength="40" placeholder="名無しさん"></label><label>E-mail（省略可）：<input type="text" id="f-mail-${kind}" name="mail" maxlength="40" placeholder="sage と書くと上げない"></label></div>
 <textarea id="f-body-${kind}" data-d="body-${kind}${kind==='post'?'-'+esc(cur):''}" maxlength="${MAXLEN}" placeholder="本文（1000文字まで）" required></textarea>
-<div class="row">${canImg?`<label>画像（4枚まで）：<input type="file" id="f-img-${kind}" accept="image/*" multiple data-act="pick" data-k="${kind}"></label>`:'<span class="sm">画像の投稿は使えません</span>'}<span class="sm" id="cnt-${kind}">0/${MAXLEN}</span><button type="submit">${kind==='new'?'新規スレッド作成':'書き込む'}</button></div>
+<div class="row">${store.canUpload?`<label>画像（4枚まで）：<input type="file" id="f-img-${kind}" accept="image/*" multiple data-act="pick" data-k="${kind}"></label>`:'<span class="sm">画像の投稿は使えません</span>'}<span class="sm" id="cnt-${kind}">0/${MAXLEN}</span><button type="submit">${kind==='new'?'新規スレッド作成':'書き込む'}</button></div>
 <div class="prev" id="prev-${kind}"></div><p class="sm red" id="err-${kind}"></p></form>`;
 }
 function renderForm(){
   const t=cur?tmap.get(cur):null;
-  const key=[view,cur,t?isPast(t):'',me.write,!!assets,mode].join('|');
+  const key=[view,cur,t?isPast(t):'',me.write,store.canUpload,store.kind].join('|');
   if(key===formKey)return;formKey=key;files={};
   let h='';
   if(!me.write)h='<p class="box sm">あなたは閲覧のみの権限です。書き込むには掲示板の作成者に「投稿できる」権限をもらってください。</p>';
@@ -272,6 +317,7 @@ function renderForm(){
 }
 const cnt=e=>{const k=e.id.match(/f-body-(\w+)/);if(k){const c=$('#cnt-'+k[1]);if(c)c.textContent=e.value.length+'/'+MAXLEN}};
 let dT;function saveDraft(e){drafts[e.dataset.d]=e.value;clearTimeout(dT);dT=setTimeout(()=>LS.set('drafts',drafts),400)}
+const errText=e=>e?.code==='quota_exceeded'?'保存容量がいっぱいです。古いスレや画像を削除してください。':e?.code==='unsupported_type'?String(e.message):(e?.code==='sb'&&/[ぁ-んァ-ン一-龥]/.test(e.message||''))?String(e.message):'書き込みに失敗しました。もう一度試してください。';
 
 async function submit(form){
   const kind=form.dataset.form,err=$('#err-'+kind),btn=form.querySelector('button[type=submit]');
@@ -284,34 +330,36 @@ async function submit(form){
   if(body.length>MAXLEN)return err.textContent='本文は1000文字までです';
   const fl=files[kind]||[];
   if(fl.length>MAXIMG)return err.textContent='画像は4枚までです';
-  let t=null;
-  if(kind==='post'){t=tmap.get(cur);if(!t||isPast(t))return err.textContent='このスレッドにはもう書き込めません';if(!pLoaded)return err.textContent='読み込み中です。少し待ってからもう一度押してください';if(posts.length>=LIMIT)return err.textContent='1000に達したので書き込めません'}
+  if(kind==='post'){const t=tmap.get(cur);if(!t||isPast(t))return err.textContent='このスレッドにはもう書き込めません';if(!pLoaded)return err.textContent='読み込み中です。少し待ってからもう一度押してください';if(posts.length>=LIMIT)return err.textContent='1000に達したので書き込めません'}
   btn.disabled=true;btn.textContent='送信中…';
   try{
     LS.set('name',name);
     const imgs=fl.length?await uploadAll(fl):[];
-    const now=Date.now(),pid='p'+rid(),hid=await dailyId(now);
-    const p={at:now,name,mail,body,imgs,hid};
-    mine.add(pid);LS.set('mine',[...mine]);
+    const pid='p'+rid(),hid=await dailyId(Date.now());
+    const d={pid,title:title.slice(0,80),name,mail,body,imgs,hid};
+    if(store.kind!=='supabase'){mine.add(pid);LS.set('mine',[...mine])}
     if(kind==='new'){
-      const tid='t'+rid();
-      await store.setThread(tid,{title:title.slice(0,80),at:now,bump:now,last:now,n:1,closed:false,pinned:false,head:body.replace(/\s+/g,' ').slice(0,60)});
-      await store.addPost(tid,pid,p);
+      const tid=await store.newThread(d);
       delete drafts.title;delete drafts['body-new'];LS.set('drafts',drafts);
+      if(store.kind==='supabase')pendingMine={tid,no:1};
       location.hash='#t-'+tid;
     }else{
-      await store.addPost(cur,pid,p);
-      const n=posts.some(x=>x.id===pid)?posts.length:posts.length+1;
-      const u={last:now,n};if(!mail.includes('sage'))u.bump=now;if(n>=LIMIT)u.closed=true;
-      await store.updThread(cur,u);
+      const no=await store.newPost(cur,d,posts.length);
+      if(store.kind==='supabase')pendingMine={tid:cur,no};
       delete drafts[tb.dataset.d];LS.set('drafts',drafts);
       tb.value='';cnt(tb);files[kind]=[];$('#prev-'+kind).innerHTML='';const fi=$('#f-img-'+kind);if(fi)fi.value='';
       form.querySelector('[name=mail]').value=mail;
-      setTimeout(()=>document.getElementById('r'+n)?.scrollIntoView({block:'center'}),300);
+      setTimeout(()=>document.getElementById('r'+no)?.scrollIntoView({block:'center'}),600);
     }
-  }catch(e){
-    err.textContent=e?.code==='quota_exceeded'?'保存容量がいっぱいです。古いスレや画像を削除してください。':e?.code==='unsupported_type'?String(e.message):'書き込みに失敗しました。もう一度試してください。';
-  }finally{btn.disabled=false;btn.textContent=kind==='new'?'新規スレッド作成':'書き込む'}
+  }catch(e){err.textContent=errText(e)}
+  finally{btn.disabled=false;btn.textContent=kind==='new'?'新規スレッド作成':'書き込む'}
+}
+/* Supabase版：自分の書き込みは番号で覚えておき、届いたら印をつける */
+let pendingMine=null;
+function claimMine(){
+  if(!pendingMine||pendingMine.tid!==cur)return;
+  const p=posts.find(x=>x.no===pendingMine.no);
+  if(p){mine.add(p.id);LS.set('mine',[...mine].slice(-3000));pendingMine=null}
 }
 
 /* ---------- 小窓（>>アンカー・ID） ---------- */
@@ -327,11 +375,11 @@ function popId(el){const h=ctx.idc[el.dataset.h]||[];showPop(el,h.map(k=>postHTM
 function popRef(el){const n=+el.dataset.n;const h=ctx.ps.map((p,i)=>(!p.ab&&parseAnc(p.body).includes(n))?postHTML(p,i):'').join('');if(h)showPop(el,h)}
 
 /* ---------- 確認ダイアログ ---------- */
-function ask(text,{input=null,ok='OK'}={},fn){
-  const m=$('#modal');$('#mt').textContent=text;const i=$('#mi');i.style.display=input==null?'none':'block';i.value=input??'';$('#mo').textContent=ok;m.style.display='flex';
+function ask(text,{input=null,ok='OK',pw=false}={},fn){
+  const m=$('#modal');$('#mt').textContent=text;const i=$('#mi');i.style.display=input==null?'none':'block';i.type=pw?'password':'text';i.value=input??'';$('#mo').textContent=ok;m.style.display='flex';
   if(input!=null)i.focus();
-  $('#mc').onclick=()=>m.style.display='none';
-  $('#mo').onclick=async()=>{m.style.display='none';try{await fn(i.value)}catch(e){toast('うまくいきませんでした。もう一度試してください')}};
+  $('#mc').onclick=()=>{m.style.display='none';i.value=''};
+  $('#mo').onclick=async()=>{m.style.display='none';const v=i.value;i.value='';try{await fn(v)}catch(e){toast(e?.code==='sb'&&e.message?String(e.message):'うまくいきませんでした。もう一度試してください')}};
 }
 
 /* ---------- 操作 ---------- */
@@ -346,13 +394,17 @@ document.addEventListener('click',e=>{
   else if(act==='img'){$('#lb img').src=a.src;$('#lb').style.display='flex'}
   else if(act==='range'){range=a.dataset.r;renderThread()}
   else if(act==='gonew'){setTimeout(()=>$('#f-title')?.focus(),50)}
-  else if(act==='aborn'){const pid=a.dataset.p;ask('この書き込みを「あぼーん」にしますか？（中身と画像が消えます）',{ok:'あぼーんする'},async()=>{const p=posts.find(x=>x.id===pid);await store.updPost(cur,pid,{ab:true,body:'',imgs:[],name:'',mail:''});if(assets&&p?.imgs)for(const id of p.imgs)assets.delete(id).catch(()=>{})})}
-  else if(act==='rename'){const t=tmap.get(cur);ask('新しいスレッドタイトル',{input:t.title,ok:'変更する'},async v=>{v=v.trim().slice(0,80);if(v)await store.updThread(cur,{title:v})})}
-  else if(act==='pin'){const t=tmap.get(cur);store.updThread(cur,{pinned:!t.pinned}).catch(()=>toast('うまくいきませんでした'))}
-  else if(act==='delthread'){const t=tmap.get(cur);ask(`スレッド「${t.title}」を書き込みごと削除します。元に戻せません。`,{ok:'削除する'},async()=>{const id=cur;const ps=[...posts];await store.delThread(id);if(assets)for(const p of ps)for(const x of p.imgs||[])assets.delete(x).catch(()=>{});location.hash='#top'})}
+  else if(act==='admin'){
+    if(me.owner){SS.set('pw','');me.owner=false;setAdminBtn();formKey='';render();toast('管理者モードを終了しました');return}
+    ask('管理者パスワードを入れてください',{input:'',ok:'ログイン',pw:true},async v=>{if(await store.checkAdmin(v)){SS.set('pw',v);me.owner=true;setAdminBtn();render();toast('管理者モードになりました')}else toast('パスワードが違います')});
+  }
+  else if(act==='aborn'){const p=posts.find(x=>x.id===a.dataset.p);if(p)ask('この書き込みを「あぼーん」にしますか？（中身と画像が消えます）',{ok:'あぼーんする'},()=>store.aborn(cur,p))}
+  else if(act==='rename'){const t=tmap.get(cur);ask('新しいスレッドタイトル',{input:t.title,ok:'変更する'},async v=>{v=v.trim().slice(0,80);if(v)await store.rename(cur,v)})}
+  else if(act==='pin'){const t=tmap.get(cur);store.pin(cur,!t.pinned).catch(e=>toast(errText(e)))}
+  else if(act==='delthread'){const t=tmap.get(cur);ask(`スレッド「${t.title}」を書き込みごと削除します。元に戻せません。`,{ok:'削除する'},async()=>{await store.delThread(cur,[...posts]);location.hash='#top'})}
 });
 document.addEventListener('mouseover',e=>{if(!matchMedia('(hover:hover)').matches)return;const a=e.target.closest('.anc,.idl');if(a&&!a.contains(e.relatedTarget))a.classList.contains('anc')?popAnc(a):popId(a)});
-document.addEventListener('keydown',e=>{if(e.key==='Escape'){hidePop();$('#lb').style.display='none';$('#modal').style.display='none'}if(e.key==='Enter'&&e.target.classList?.contains('anc'))popAnc(e.target)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){hidePop();$('#lb').style.display='none';$('#modal').style.display='none'}if(e.key==='Enter'&&e.target.classList?.contains('anc'))popAnc(e.target);if(e.key==='Enter'&&e.target.id==='mi')$('#mo').click()});
 $('#lb').addEventListener('click',()=>$('#lb').style.display='none');
 document.addEventListener('input',e=>{if(e.target.dataset?.d){saveDraft(e.target);cnt(e.target)}});
 document.addEventListener('change',e=>{
@@ -363,6 +415,7 @@ document.addEventListener('change',e=>{
   $('#prev-'+k).innerHTML=files[k].map(f=>`<img src="${URL.createObjectURL(f)}" alt="選んだ画像">`).join('');
 });
 document.addEventListener('submit',e=>{const f=e.target.closest('[data-form]');if(f){e.preventDefault();submit(f)}});
+function setAdminBtn(){const b=$('#admbtn');if(!b)return;b.hidden=!store.checkAdmin;b.textContent=me.owner?'■管理者モード終了■':'■管理■'}
 
 /* ---------- 画面の切り替え ---------- */
 function render(){
@@ -374,12 +427,13 @@ function openThread(tid){
   if(cur===tid)return;
   unsubP?.();cur=tid;posts=[];pLoaded=false;range='all';
   opens[tid]=(opens[tid]||0)+1;LS.set('opens',opens);
-  enterSeen=seen[tid]||0;lastCount=0;
+  enterSeen=seen[tid]||0;
   unsubP=store.posts(tid,(list,cache)=>{
     if(cur!==tid)return;
     const before=pLoaded?posts.length:-1;
     posts=list;if(!cache)pLoaded=true;
-    if(before>=0&&list.length>before){const add=list.length-before;if(!list.slice(-add).every(p=>mine.has(p.id)))toast(`新着レス ${add}件（押すと移動）`,()=>document.getElementById('r'+(before+1))?.scrollIntoView({block:'start'}))}
+    claimMine();
+    if(before>=0&&list.length>before){const add=list.length-before;const fresh=sortPosts(list).slice(-add);if(!fresh.every(p=>mine.has(p.id))&&!(pendingMine&&pendingMine.tid===tid))toast(`新着レス ${add}件（押すと移動）`,()=>document.getElementById('r'+(before+1))?.scrollIntoView({block:'start'}))}
     render();
   },()=>{note('このスレッドを読み込めませんでした。ページを開き直してください。')});
   scrollTo(0,0);
@@ -393,6 +447,7 @@ function route(){
 addEventListener('hashchange',route);
 
 function start(){
+  setAdminBtn();
   const tm=setTimeout(()=>{if(!tLoaded)note('データにつながるまで時間がかかっています。少し待ってください。')},10000);
   store.threads((list,cache)=>{
     threads=list.filter(t=>t&&t.title);tmap=new Map(threads.map(t=>[t.id,t]));
@@ -402,24 +457,31 @@ function start(){
   route();
   setInterval(()=>{if(view!=='thread')render()},60000);
 }
+const localUid=()=>{let u=LS.get('uid','');if(!u){u=rid()+rid();LS.set('uid',u)}return u};
+const loadScript=src=>new Promise((ok,ng)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=ng;document.head.appendChild(s)});
 
 async function boot(){
-  if(!self.claude?.use){
-    mode='local';store=local();
-    let u=LS.get('uid','');if(!u){u=rid()+rid();LS.set('uid',u)}
-    me={uid:u,owner:true,write:true};
-    baseNote=('このファイルはパソコン単体で開かれています。書き込みはこのパソコンの中にだけ保存され、ほかの人には見えません。みんなで使うときはClaudeで公開したページを開いてください。');note('');
+  if(self.claude?.use){
+    hot?.ready?.(d=>{if(d?.drafts)drafts={...d.drafts,...drafts}});
+    const [db,user,as]=await Promise.all([claude.use('db'),claude.use('user'),claude.use('assets')]);
+    if(!db){$('#main').innerHTML='<p class="box">この掲示板を見るには、Claudeにログインした状態でリンクを開いてください。</p>';return}
+    store=cloud(db,as);
+    let uid=null;try{uid=await user?.id()}catch(e){}
+    let owner=false;try{owner=(await user?.isOwner())??false}catch(e){}
+    let w=null;try{w=await user?.can?.('data.write')}catch(e){}
+    me={uid:uid||localUid(),owner,write:w!==false};
     start();return;
   }
-  hot?.ready?.(d=>{if(d?.drafts)drafts={...d.drafts,...drafts}});
-  const [db,user,as]=await Promise.all([claude.use('db'),claude.use('user'),claude.use('assets')]);
-  if(!db){$('#main').innerHTML='<p class="box">この掲示板を見るには、Claudeにログインした状態でリンクを開いてください。</p>';return}
-  store=cloud(db);assets=as;
-  let uid=null;try{uid=await user?.id()}catch(e){}
-  if(!uid){uid=LS.get('uid','');if(!uid){uid=rid()+rid();LS.set('uid',uid)}}
-  let owner=false;try{owner=(await user?.isOwner())??false}catch(e){}
-  let w=null;try{w=await user?.can?.('data.write')}catch(e){}
-  me={uid,owner,write:w!==false};
+  if(SUPABASE_URL&&SUPABASE_ANON_KEY){
+    try{await loadScript('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js')}
+    catch(e){$('#main').innerHTML='<p class="box">Supabaseの部品を読み込めませんでした。ネットにつながっているか確かめて、開き直してください。</p>';return}
+    store=supa(supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY,{auth:{persistSession:false}}));
+    me={uid:localUid(),owner:false,write:true};
+    const pw=SS.get('pw');if(pw){try{me.owner=await store.checkAdmin(pw)}catch(e){}}
+    start();return;
+  }
+  store=local();me={uid:localUid(),owner:true,write:true};
+  baseNote='このファイルはパソコン単体で開かれています。書き込みはこのパソコンの中にだけ保存され、ほかの人には見えません。みんなで使うときはClaudeのページか、Supabaseの設定を入れたページを開いてください。';note('');
   start();
 }
 boot();
